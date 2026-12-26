@@ -1,0 +1,84 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import swaggerUi from 'swagger-ui-express';
+import YAML from 'yamljs';
+import { env } from './config/env.js';
+import { checkDbHealth } from './config/db.js';
+import { checkRedisHealth } from './config/redis.js';
+import { captureRawBody } from './middleware/rawBody.js';
+import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import evalRoutes from './modules/eval/eval.routes.js';
+import ordersRoutes from './modules/orders/orders.routes.js';
+import trackingRoutes from './modules/tracking/tracking.routes.js';
+import ridersRoutes from './modules/riders/riders.routes.js';
+import paymentsRoutes from './modules/payments/payments.routes.js';
+import supportRoutes from './modules/support/support.routes.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const openApiPath = path.join(__dirname, 'docs', 'openapi.yaml');
+const openApiSpec = YAML.load(openApiPath);
+
+const app = express();
+
+// Security headers & CORS
+app.use(helmet());
+app.use(
+  cors({
+    origin:
+      env.CORS_ORIGIN === '*'
+        ? true
+        : env.CORS_ORIGIN.split(',').map((origin) => origin.trim()),
+  }),
+);
+
+// Parse JSON while preserving exact raw bytes on POST /api/payments/webhook for HMAC verification.
+app.use(
+  express.json({
+    limit: '1mb',
+    verify: captureRawBody,
+  }),
+);
+
+// Health check verifying PostgreSQL + Redis connectivity
+app.get('/health', async (_req, res) => {
+  const [postgres, redis] = await Promise.all([checkDbHealth(), checkRedisHealth()]);
+  const healthy = postgres.ok && redis.ok;
+
+  return res.status(healthy ? 200 : 503).json({
+    status: healthy ? 'ok' : 'degraded',
+    uptime_seconds: Math.round(process.uptime()),
+    timestamp: new Date().toISOString(),
+    checks: {
+      postgres,
+      redis,
+    },
+  });
+});
+
+// Interactive OpenAPI 3.0 documentation (relax CSP strictly for Swagger UI assets)
+app.use(
+  '/docs',
+  helmet({ contentSecurityPolicy: false }),
+  swaggerUi.serve,
+  swaggerUi.setup(openApiSpec, {
+    customSiteTitle: 'Tomato API Docs',
+  }),
+);
+
+// Feature module routes
+app.use('/api/eval', evalRoutes);
+app.use('/api/orders', ordersRoutes);
+app.use('/api/orders', trackingRoutes);
+app.use('/api/riders', ridersRoutes);
+app.use('/api/payments', paymentsRoutes);
+app.use('/api/support', supportRoutes);
+
+// 404 & central error envelope middleware
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+export default app;

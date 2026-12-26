@@ -1,0 +1,584 @@
+openapi: 3.0.3
+info:
+  title: Tomato Food Delivery Backend API
+  version: 0.1.0
+  description: |
+    High-concurrency single-city food delivery backend (50,000 orders/day).
+    Scaffolding skeleton covering required endpoints, auth roles, headers, and error envelopes.
+servers:
+  - url: http://localhost:3000
+    description: Local development server
+
+tags:
+  - name: System
+    description: Health and operational endpoints
+  - name: Eval
+    description: Automated evaluation seeding routes (enabled only when ENABLE_EVAL_ROUTES=true)
+  - name: Orders
+    description: Order lifecycle, idempotency, and state transitions
+  - name: Tracking
+    description: Real-time SSE tracking with Haversine ETA
+  - name: Riders
+    description: Rider GPS telemetry and atomic dispatch offer acceptance
+  - name: Payments
+    description: HMAC-SHA256 verified payment webhooks
+  - name: Support
+    description: Grounded AI support endpoint with read-only tool calls
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+      description: Unique key scoped per user to ensure safe retries on POST /api/orders.
+    OrderId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    RiderId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    OfferId:
+      name: offerId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+              example: Request validation failed
+            details:
+              nullable: true
+
+    Coordinates:
+      type: object
+      required: [lat, lng]
+      properties:
+        lat:
+          type: number
+          minimum: -90
+          maximum: 90
+        lng:
+          type: number
+          minimum: -180
+          maximum: 180
+
+    OrderStatus:
+      type: string
+      enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED]
+
+    PaymentStatus:
+      type: string
+      enum: [PENDING, PAID, FAILED]
+
+    DelayReason:
+      type: string
+      enum:
+        - ON_TIME
+        - PAYMENT_PENDING
+        - RESTAURANT_PREP_DELAY
+        - DISPATCH_NO_RIDER_AVAILABLE
+        - RIDER_PICKUP_DELAY
+        - TRANSIT_DELAY
+
+    Order:
+      type: object
+      required: [id, status, total]
+      properties:
+        id:
+          type: string
+          format: uuid
+        customer_id:
+          type: string
+          format: uuid
+        restaurant_id:
+          type: string
+          format: uuid
+        rider_id:
+          type: string
+          format: uuid
+          nullable: true
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        payment_status:
+          $ref: '#/components/schemas/PaymentStatus'
+        total:
+          type: number
+          example: 24.5
+        items:
+          type: array
+          items:
+            type: object
+        delivery_lat:
+          type: number
+        delivery_lng:
+          type: number
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        accepted_at:
+          type: string
+          format: date-time
+          nullable: true
+        ready_at:
+          type: string
+          format: date-time
+          nullable: true
+        picked_up_at:
+          type: string
+          format: date-time
+          nullable: true
+        delivered_at:
+          type: string
+          format: date-time
+          nullable: true
+        cancelled_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    EvalActorsRequest:
+      type: object
+      required: [riders, restaurants, customers, near]
+      properties:
+        riders:
+          type: integer
+          minimum: 0
+        restaurants:
+          type: integer
+          minimum: 0
+        customers:
+          type: integer
+          minimum: 0
+        near:
+          $ref: '#/components/schemas/Coordinates'
+        rider_capacity:
+          type: integer
+          minimum: 1
+          default: 2
+
+    EvalActorsResponse:
+      type: object
+      required: [riders, restaurants, customers]
+      properties:
+        riders:
+          type: array
+          items:
+            type: object
+            required: [id, token, capacity]
+            properties:
+              id:
+                type: string
+                format: uuid
+              token:
+                type: string
+              capacity:
+                type: integer
+        restaurants:
+          type: array
+          items:
+            type: object
+            required: [id, token]
+            properties:
+              id:
+                type: string
+                format: uuid
+              token:
+                type: string
+        customers:
+          type: array
+          items:
+            type: object
+            required: [id, token]
+            properties:
+              id:
+                type: string
+                format: uuid
+              token:
+                type: string
+
+    CreateOrderRequest:
+      type: object
+      required: [restaurant_id, items, total, delivery_lat, delivery_lng]
+      properties:
+        restaurant_id:
+          type: string
+          format: uuid
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+        total:
+          type: number
+          minimum: 0
+        delivery_lat:
+          type: number
+          minimum: -90
+          maximum: 90
+        delivery_lng:
+          type: number
+          minimum: -180
+          maximum: 180
+
+    UpdateOrderStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+
+    RiderLocationRequest:
+      $ref: '#/components/schemas/Coordinates'
+
+    RiderOffersResponse:
+      type: object
+      required: [offers]
+      properties:
+        offers:
+          type: array
+          items:
+            type: object
+            required: [offer_id, order_id]
+            properties:
+              offer_id:
+                type: string
+                format: uuid
+              order_id:
+                type: string
+                format: uuid
+
+    PaymentWebhookRequest:
+      type: object
+      required: [id, type, data]
+      properties:
+        id:
+          type: string
+          example: evt_123456
+        type:
+          type: string
+          example: payment.succeeded
+        data:
+          type: object
+          required: [order_id, amount]
+          properties:
+            order_id:
+              type: string
+              format: uuid
+            amount:
+              type: number
+
+    SupportAskRequest:
+      type: object
+      required: [question]
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        question:
+          type: string
+          example: Where is my order and why is it late?
+
+    SupportAskResponse:
+      type: object
+      required: [answer, delay_reason]
+      properties:
+        answer:
+          type: string
+        delay_reason:
+          $ref: '#/components/schemas/DelayReason'
+        order_id:
+          type: string
+          format: uuid
+          nullable: true
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Health check verifying PostgreSQL and Redis connectivity
+      responses:
+        '200':
+          description: Service and dependencies are healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  checks:
+                    type: object
+                    properties:
+                      postgres:
+                        type: object
+                      redis:
+                        type: object
+        '503':
+          description: One or more dependencies are unhealthy
+
+  /api/eval/actors:
+    post:
+      tags: [Eval]
+      summary: Seed eval actors near coordinates (ENABLE_EVAL_ROUTES=true only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvalActorsRequest'
+      responses:
+        '201':
+          description: Actors created with JWT tokens
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalActorsResponse'
+        '404':
+          description: Eval routes disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /api/orders:
+    post:
+      tags: [Orders]
+      summary: Create an order idempotently (customer role)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrderRequest'
+      responses:
+        '201':
+          description: Order placed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          description: Idempotency key conflict with different payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /api/orders/{id}:
+    get:
+      tags: [Orders]
+      summary: Fetch order details including status, timestamps, and rider info
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Order record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '404':
+          description: Order not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /api/orders/{id}/status:
+    post:
+      tags: [Orders]
+      summary: Advance order status following strict state machine rules
+      description: Enqueues a BullMQ dispatch job when transitioning to READY.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateOrderStatusRequest'
+      responses:
+        '200':
+          description: Order status updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '409':
+          description: Illegal status transition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /api/orders/{id}/track:
+    get:
+      tags: [Tracking]
+      summary: Server-Sent Events stream for live order status, rider coordinates, and ETA
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: SSE stream (text/event-stream)
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /api/riders/{id}/location:
+    post:
+      tags: [Riders]
+      summary: Ingest 5-second rider GPS ping into Redis GEO and refresh 60s heartbeat TTL
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RiderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RiderLocationRequest'
+      responses:
+        '200':
+          description: Location updated
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /api/riders/{id}/offers:
+    get:
+      tags: [Riders]
+      summary: Retrieve active pending dispatch offers for a rider
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RiderId'
+      responses:
+        '200':
+          description: Pending dispatch offers
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiderOffersResponse'
+
+  /api/riders/{id}/offers/{offerId}/accept:
+    post:
+      tags: [Riders]
+      summary: Atomically accept a dispatch offer (prevents double assignment and capacity overrun)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RiderId'
+        - $ref: '#/components/parameters/OfferId'
+      responses:
+        '200':
+          description: Offer accepted and order assigned
+        '409':
+          description: Offer expired, already assigned, or rider at capacity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /api/payments/webhook:
+    post:
+      tags: [Payments]
+      summary: Verify raw-body HMAC-SHA256 payment webhook and transition PLACED -> ACCEPTED
+      parameters:
+        - name: X-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Format `t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentWebhookRequest'
+      responses:
+        '200':
+          description: Webhook processed or deduplicated replay acknowledged
+        '401':
+          description: Missing, stale, or invalid HMAC signature
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
+  /api/support/ask:
+    post:
+      tags: [Support]
+      summary: Grounded AI support Q&A with read-only DB/Redis tool calls and ops delay classification
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupportAskRequest'
+      responses:
+        '200':
+          description: Grounded support answer and delay classification
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupportAskResponse'

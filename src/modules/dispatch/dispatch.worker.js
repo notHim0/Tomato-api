@@ -1,0 +1,62 @@
+import { Worker } from 'bullmq';
+import { createBullConnection } from '../../config/redis.js';
+import { DISPATCH_JOBS, DISPATCH_QUEUE_NAME } from './dispatch.queue.js';
+import * as dispatchService from './dispatch.service.js';
+
+/** @type {Worker | null} */
+let workerInstance = null;
+
+/**
+ * Route BullMQ dispatch jobs to domain service handlers.
+ * @param {import('bullmq').Job} job
+ */
+async function handleDispatchJob(job) {
+  switch (job.name) {
+    case DISPATCH_JOBS.DISPATCH_ORDER:
+      return dispatchService.dispatchOrder(job.data);
+
+    case DISPATCH_JOBS.EXPIRE_OFFER:
+      return dispatchService.expireOffer(job.data);
+
+    default:
+      throw new Error(`Unknown dispatch job type: ${job.name}`);
+  }
+}
+
+/**
+ * Start the BullMQ dispatch worker inside the modular monolith process.
+ * Uses a dedicated blocking-safe ioredis connection (`maxRetriesPerRequest: null`).
+ * @returns {Worker}
+ */
+export function startDispatchWorker() {
+  if (workerInstance) {
+    return workerInstance;
+  }
+
+  const workerConnection = createBullConnection('bullmq-dispatch-worker');
+
+  workerInstance = new Worker(DISPATCH_QUEUE_NAME, handleDispatchJob, {
+    connection: workerConnection,
+    concurrency: 10,
+  });
+
+  workerInstance.on('failed', (job, err) => {
+    console.error(`[dispatch-worker] Job ${job?.name} (${job?.id}) failed:`, err.message);
+  });
+
+  workerInstance.on('error', (err) => {
+    console.error('[dispatch-worker] Worker error:', err.message);
+  });
+
+  return workerInstance;
+}
+
+/**
+ * Stop the BullMQ dispatch worker gracefully.
+ */
+export async function stopDispatchWorker() {
+  if (workerInstance) {
+    await workerInstance.close();
+    workerInstance = null;
+  }
+}
