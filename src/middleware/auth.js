@@ -12,14 +12,24 @@ export const ROLES = Object.freeze({
   ADMIN: 'admin',
 });
 
+const VALID_ROLES = new Set(Object.values(ROLES));
+
 /**
- * Sign a JWT for an actor.
- * @param {{ sub: string, role: 'customer'|'restaurant'|'rider'|'admin', name?: string }} payload
+ * Sign a JWT for an actor containing `{ sub, id, role }`.
+ * Accepts either `{ id, role }` or `{ sub, role }`.
+ * @param {{ id?: string, sub?: string, role: 'customer'|'restaurant'|'rider'|'admin' }} user
  * @param {import('jsonwebtoken').SignOptions} [options]
  * @returns {string}
  */
-export function signToken(payload, options = {}) {
-  return jwt.sign(payload, env.JWT_SECRET, {
+export function signToken(user, options = {}) {
+  const userId = user?.id ?? user?.sub;
+  const role = user?.role;
+
+  if (!userId || !VALID_ROLES.has(role)) {
+    throw new Error('Cannot sign token without a valid user id and role');
+  }
+
+  return jwt.sign({ sub: userId, id: userId, role }, env.JWT_SECRET, {
     expiresIn: env.JWT_EXPIRES_IN,
     ...options,
   });
@@ -28,7 +38,7 @@ export function signToken(payload, options = {}) {
 /**
  * Verify and decode a JWT.
  * @param {string} token
- * @returns {{ sub: string, role: 'customer'|'restaurant'|'rider'|'admin', name?: string, iat?: number, exp?: number }}
+ * @returns {{ sub?: string, id?: string, role: 'customer'|'restaurant'|'rider'|'admin', iat?: number, exp?: number }}
  */
 export function verifyToken(token) {
   return /** @type {any} */ (jwt.verify(token, env.JWT_SECRET));
@@ -41,16 +51,19 @@ export function verifyToken(token) {
  */
 function extractBearerToken(req) {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
+  if (!header || typeof header !== 'string') {
     return null;
   }
-  const token = header.slice('Bearer '.length).trim();
-  return token || null;
+  const parts = header.trim().split(/\s+/);
+  if (parts.length !== 2 || parts[0].toLowerCase() !== 'bearer' || !parts[1]) {
+    return null;
+  }
+  return parts[1];
 }
 
 /**
  * Authenticate incoming requests via `Authorization: Bearer <token>`.
- * Populates `req.user = { id, role, name }`.
+ * Attaches `req.user = { id, role }`.
  */
 export function authenticate(req, _res, next) {
   const token = extractBearerToken(req);
@@ -60,38 +73,43 @@ export function authenticate(req, _res, next) {
 
   try {
     const decoded = verifyToken(token);
-    if (!decoded?.sub || !decoded?.role) {
-      return next(new AppError(401, 'INVALID_TOKEN', 'Token is missing required claims'));
+    const userId = decoded?.sub ?? decoded?.id;
+    if (!userId || !VALID_ROLES.has(decoded?.role)) {
+      return next(new AppError(401, 'UNAUTHORIZED', 'Token is missing valid identity claims'));
     }
     req.user = {
-      id: decoded.sub,
+      id: userId,
       role: decoded.role,
-      name: decoded.name,
     };
     return next();
   } catch (err) {
     const message =
-      err?.name === 'TokenExpiredError' ? 'Authentication token has expired' : 'Invalid authentication token';
-    return next(new AppError(401, 'INVALID_TOKEN', message));
+      err?.name === 'TokenExpiredError'
+        ? 'Authentication token has expired'
+        : 'Invalid authentication token';
+    return next(new AppError(401, 'UNAUTHORIZED', message));
   }
 }
 
 /**
- * Authorize requests to users whose role is in `roles`.
+ * Authorize requests to users whose role is in `allowedRoles`.
  * Must be placed after `authenticate`.
- * @param {...('customer'|'restaurant'|'rider'|'admin')} roles
+ * @param {...('customer'|'restaurant'|'rider'|'admin')} allowedRoles
  */
-export function requireRole(...roles) {
-  const allowed = new Set(roles);
+export function requireRole(...allowedRoles) {
+  const allowed = new Set(allowedRoles);
   return (req, _res, next) => {
     if (!req.user) {
       return next(new AppError(401, 'UNAUTHORIZED', 'Authentication required'));
     }
     if (!allowed.has(req.user.role)) {
       return next(
-        new AppError(403, 'FORBIDDEN', `Role '${req.user.role}' is not permitted for this resource`, {
-          allowedRoles: roles,
-        }),
+        new AppError(
+          403,
+          'FORBIDDEN',
+          `Role '${req.user.role}' is not permitted for this resource`,
+          { allowedRoles },
+        ),
       );
     }
     return next();

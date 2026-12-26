@@ -14,7 +14,7 @@ const router = Router();
 router.post(
   '/',
   authenticate,
-  requireRole(ROLES.CUSTOMER),
+  requireRole(ROLES.CUSTOMER, ROLES.ADMIN),
   validate({ headers: idempotencyHeaderSchema, body: createOrderBodySchema }),
   ordersController.createOrder,
 );

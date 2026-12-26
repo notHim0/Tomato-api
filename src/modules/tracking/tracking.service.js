@@ -1,3 +1,4 @@
+import { REDIS_KEYS, redis } from '../../config/redis.js';
 import { AppError } from '../../middleware/errorHandler.js';
 
 /**
@@ -7,16 +8,30 @@ import { AppError } from '../../middleware/errorHandler.js';
 const activeStreams = new Map();
 
 /**
- * Publish a tracking payload (`status`, `rider_location`, `eta_seconds`, `updated_at`)
- * to Redis Pub/Sub channel `order:track:{orderId}`.
+ * Publish a tracking/status payload to Redis Pub/Sub channel `order:track:{orderId}`.
+ * Errors are logged and swallowed so callers never fail a committed HTTP response.
  *
- * @param {string} _orderId
- * @param {Record<string, any>} _payload
+ * @param {string} orderId
+ * @param {Record<string, any>} payload
+ * @returns {Promise<boolean>}
  */
-export async function publishOrderTrackingEvent(_orderId, _payload) {
-  // TODO(M6): Publish JSON payload via `redis.publish(REDIS_KEYS.orderTrackChannel(orderId), JSON.stringify(payload))`.
-  return false;
+export async function publishOrderUpdate(orderId, payload) {
+  try {
+    const channel = REDIS_KEYS.orderTrackChannel(orderId);
+    const message = JSON.stringify({
+      order_id: orderId,
+      ...payload,
+      updated_at: payload?.updated_at ?? new Date().toISOString(),
+    });
+    await redis.publish(channel, message);
+    return true;
+  } catch (err) {
+    console.error(`[tracking] Failed to publish update for order ${orderId}:`, err.message);
+    return false;
+  }
 }
+
+export const publishOrderTrackingEvent = publishOrderUpdate;
 
 /**
  * Initialize shared `redisSub` message listener that fans out Redis Pub/Sub messages

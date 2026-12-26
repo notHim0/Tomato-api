@@ -1,9 +1,9 @@
-import pg from 'pg';
-import { env } from './env.js';
+import pg from "pg";
+import { env } from "./env.js";
 
 const { Pool } = pg;
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
 /**
  * Determine pg SSL config from a connection string.
@@ -12,15 +12,15 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
  * @returns {false | { rejectUnauthorized: false }}
  */
 export function getSslConfig(connectionString) {
-  try {
-    const { hostname } = new URL(connectionString);
-    if (LOCAL_HOSTS.has(hostname.toLowerCase())) {
-      return false;
-    }
-    return { rejectUnauthorized: false };
-  } catch {
-    return { rejectUnauthorized: false };
-  }
+	try {
+		const { hostname } = new URL(connectionString);
+		if (LOCAL_HOSTS.has(hostname.toLowerCase())) {
+			return false;
+		}
+		return { rejectUnauthorized: false };
+	} catch {
+		return { rejectUnauthorized: false };
+	}
 }
 
 /**
@@ -33,15 +33,15 @@ export function getSslConfig(connectionString) {
  *  - NEVER use PostgreSQL `LISTEN` / `NOTIFY` (use Redis Pub/Sub instead).
  */
 export const pool = new Pool({
-  connectionString: env.DATABASE_URL,
-  ssl: getSslConfig(env.DATABASE_URL),
-  max: env.DB_POOL_MAX,
-  idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 5_000,
+	connectionString: env.DATABASE_URL,
+	ssl: getSslConfig(env.DATABASE_URL),
+	max: env.DB_POOL_MAX,
+	idleTimeoutMillis: 30_000,
+	connectionTimeoutMillis: 5_000,
 });
 
-pool.on('error', (err) => {
-  console.error('[db] Unexpected idle client error:', err.message);
+pool.on("error", (err) => {
+	console.error("[db] Unexpected idle client error:", err.message);
 });
 
 /**
@@ -50,7 +50,7 @@ pool.on('error', (err) => {
  * @param {unknown[]} [params]
  */
 export function query(text, params) {
-  return pool.query({ text, values: params });
+	return pool.query({ text, values: params });
 }
 
 /**
@@ -61,22 +61,22 @@ export function query(text, params) {
  * @returns {Promise<T>}
  */
 export async function withTransaction(callback) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const result = await callback(client);
-    await client.query('COMMIT');
-    return result;
-  } catch (err) {
-    try {
-      await client.query('ROLLBACK');
-    } catch (rollbackErr) {
-      console.error('[db] Transaction rollback failed:', rollbackErr.message);
-    }
-    throw err;
-  } finally {
-    client.release();
-  }
+	const client = await pool.connect();
+	try {
+		await client.query("BEGIN");
+		const result = await callback(client);
+		await client.query("COMMIT");
+		return result;
+	} catch (err) {
+		try {
+			await client.query("ROLLBACK");
+		} catch (rollbackErr) {
+			console.error("[db] Transaction rollback failed:", rollbackErr.message);
+		}
+		throw err;
+	} finally {
+		client.release();
+	}
 }
 
 /**
@@ -84,18 +84,18 @@ export async function withTransaction(callback) {
  * @returns {Promise<{ ok: boolean, latencyMs: number, error?: string }>}
  */
 export async function checkDbHealth() {
-  const start = Date.now();
-  try {
-    await pool.query('SELECT 1');
-    return { ok: true, latencyMs: Date.now() - start };
-  } catch (err) {
-    return { ok: false, latencyMs: Date.now() - start, error: err.message };
-  }
+	const start = Date.now();
+	try {
+		await pool.query("SELECT 1");
+		return { ok: true, latencyMs: Date.now() - start };
+	} catch (err) {
+		return { ok: false, latencyMs: Date.now() - start, error: err.message };
+	}
 }
 
 /**
  * Drain and close the PostgreSQL pool during graceful shutdown.
  */
 export async function closeDb() {
-  await pool.end();
+	await pool.end();
 }
