@@ -5,7 +5,7 @@ import app from './app.js';
 import { closeDispatchQueue } from './modules/dispatch/dispatch.queue.js';
 import { startDispatchWorker, stopDispatchWorker } from './modules/dispatch/dispatch.worker.js';
 import {
-  closeAllTrackingStreams,
+  closeTrackingHub,
   initTrackingSubscriber,
 } from './modules/tracking/tracking.service.js';
 
@@ -46,7 +46,7 @@ async function shutdown(signal, exitCode = 0) {
   forceExitTimer.unref?.();
 
   try {
-    closeAllTrackingStreams();
+    await closeTrackingHub();
 
     if (server) {
       await new Promise((resolve, reject) => {

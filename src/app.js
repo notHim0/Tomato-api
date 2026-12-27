@@ -14,6 +14,7 @@ import evalRoutes from './modules/eval/eval.routes.js';
 import ordersRoutes from './modules/orders/orders.routes.js';
 import trackingRoutes from './modules/tracking/tracking.routes.js';
 import ridersRoutes from './modules/riders/riders.routes.js';
+import dispatchRoutes from './modules/dispatch/dispatch.routes.js';
 import paymentsRoutes from './modules/payments/payments.routes.js';
 import supportRoutes from './modules/support/support.routes.js';
 
@@ -23,6 +24,9 @@ const openApiPath = path.join(__dirname, 'docs', 'openapi.yaml');
 const openApiSpec = YAML.load(openApiPath);
 
 const app = express();
+
+// Trust first reverse proxy (Railway / Render) so req.ip reflects real client IP.
+app.set('trust proxy', 1);
 
 // Security headers & CORS
 app.use(helmet());
@@ -74,6 +78,7 @@ app.use('/api/eval', evalRoutes);
 app.use('/api/orders', ordersRoutes);
 app.use('/api/orders', trackingRoutes);
 app.use('/api/riders', ridersRoutes);
+app.use('/api/dispatch', dispatchRoutes);
 app.use('/api/payments', paymentsRoutes);
 app.use('/api/support', supportRoutes);
 

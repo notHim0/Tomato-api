@@ -5,7 +5,10 @@ import { ROLES } from '../../middleware/auth.js';
 import { AppError } from '../../middleware/errorHandler.js';
 import { enqueueDispatch } from '../dispatch/dispatch.queue.js';
 import { serializeOrder } from '../orders/orders.service.js';
-import { publishOrderUpdate } from '../tracking/tracking.service.js';
+import {
+  getRiderLocationFromRedis,
+  publishOrderUpdate,
+} from '../tracking/tracking.service.js';
 
 /**
  * Enforce that the caller is either an admin or the target rider themselves.
@@ -406,10 +409,13 @@ export async function acceptDispatchOffer({ riderId, offerId, actor }) {
     );
   }
 
+  const liveRider = await getRiderLocationFromRedis(riderId);
+
   await publishOrderUpdate(outcome.order.id, {
     type: 'assignment',
     status: outcome.order.status,
     rider_id: riderId,
+    rider_location: liveRider.location,
     offer_id: offerId,
     updated_at: outcome.order.updated_at,
   });

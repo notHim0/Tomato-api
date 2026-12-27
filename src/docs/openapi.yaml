@@ -1,12 +1,14 @@
 openapi: 3.0.3
 info:
   title: Tomato Food Delivery Backend API
-  version: 0.3.0
+  version: 1.0.0
   description: |
     High-concurrency single-city food delivery backend (50,000 orders/day).
-    Day 3 implements Redis GEO rider telemetry with 60s offline detection (`M3`),
-    async BullMQ dispatch with 30s timeout cascade, and atomic race-safe offer
-    acceptance (`M4`) on top of Day 2 auth, eval seeding, orders, and webhooks.
+    Includes JWT RBAC, eval actor seeding, idempotent orders & state machine (M1–M2),
+    Redis GEO rider telemetry & offline detection (M3), async BullMQ dispatch with
+    timeout cascade & race-safe acceptance (M4), realtime SSE tracking with dynamic
+    ETA (M5), HMAC-SHA256 payment webhooks (M6), grounded tool-calling AI support (M7),
+    plus route-aware 2-order batching, surge-aware assignment, and sliding-window rate limiting.
 servers:
   - url: http://localhost:3000
     description: Local development server
@@ -22,6 +24,8 @@ tags:
     description: Real-time SSE tracking with Haversine ETA
   - name: Riders
     description: Rider GPS telemetry and atomic dispatch offer acceptance
+  - name: Dispatch
+    description: Live surge pricing snapshot and async BullMQ dispatch telemetry
   - name: Payments
     description: HMAC-SHA256 verified payment webhooks
   - name: Support
@@ -33,6 +37,11 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    queryTokenAuth:
+      type: apiKey
+      in: query
+      name: token
+      description: Optional JWT query parameter for native browser EventSource SSE connections.
 
   parameters:
     IdempotencyKey:
@@ -116,8 +125,11 @@ components:
         - PAYMENT_PENDING
         - RESTAURANT_PREP_DELAY
         - DISPATCH_NO_RIDER_AVAILABLE
+        - RIDER_OFFLINE_OR_STALLED
         - RIDER_PICKUP_DELAY
         - TRANSIT_DELAY
+        - ORDER_CANCELLED
+        - DELIVERED
 
     OrderItem:
       type: object
@@ -209,25 +221,59 @@ components:
     EvalActorsRequest:
       type: object
       required: [near]
+      example:
+        riders: 3
+        restaurants: 1
+        customers: 1
+        near:
+          lat: 12.9716
+          lng: 77.5946
+        rider_capacity: 2
       properties:
         riders:
           type: integer
           minimum: 0
           default: 0
+          example: 3
         restaurants:
           type: integer
           minimum: 0
           default: 0
+          example: 1
         customers:
           type: integer
           minimum: 0
           default: 0
+          example: 1
         near:
           $ref: '#/components/schemas/Coordinates'
         rider_capacity:
           type: integer
           minimum: 1
           default: 2
+          example: 2
+
+    SurgeSnapshotResponse:
+      type: object
+      required: [surge_multiplier, level, active_demand, online_riders, computed_at]
+      properties:
+        surge_multiplier:
+          type: number
+          enum: [1.0, 1.25, 1.5]
+          example: 1.25
+        level:
+          type: string
+          enum: [NORMAL, ELEVATED, HIGH_SURGE]
+          example: ELEVATED
+        active_demand:
+          type: integer
+          example: 15
+        online_riders:
+          type: integer
+          example: 10
+        computed_at:
+          type: string
+          format: date-time
 
     EvalActorsResponse:
       type: object
@@ -431,7 +477,7 @@ components:
 
     SupportAskRequest:
       type: object
-      required: [question]
+      description: Provide at least one of `question` or `message`.
       properties:
         order_id:
           type: string
@@ -439,19 +485,49 @@ components:
         question:
           type: string
           example: Where is my order and why is it late?
+        message:
+          type: string
+          example: Why is my order delayed?
 
     SupportAskResponse:
       type: object
-      required: [answer, delay_reason]
+      required:
+        - answer
+        - order_id
+        - status
+        - eta_seconds
+        - delay_reason
+        - is_delayed
+        - tools_used
       properties:
         answer:
           type: string
-        delay_reason:
-          $ref: '#/components/schemas/DelayReason'
+          example: Your order is currently PICKED_UP and on the way. Estimated arrival is about 7 minutes (1.9 km away).
         order_id:
           type: string
           format: uuid
           nullable: true
+        status:
+          allOf:
+            - $ref: '#/components/schemas/OrderStatus'
+          nullable: true
+        eta_seconds:
+          type: integer
+          nullable: true
+          example: 420
+        delay_reason:
+          $ref: '#/components/schemas/DelayReason'
+        is_delayed:
+          type: boolean
+          example: false
+        tools_used:
+          type: array
+          items:
+            type: string
+          example: [get_order_details, get_live_rider_eta, classify_order_delay]
+        used_fallback:
+          type: boolean
+          example: false
 
 paths:
   /health:
@@ -609,6 +685,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          description: Rate limit exceeded (30 requests / 60s per user)
+          headers:
+            X-RateLimit-Limit:
+              schema:
+                type: integer
+                example: 30
+            X-RateLimit-Remaining:
+              schema:
+                type: integer
+                example: 0
+            X-RateLimit-Reset:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
 
   /api/orders/{id}/status:
     post:
@@ -659,6 +753,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          description: Rate limit exceeded (30 requests / 60s per user)
+          headers:
+            X-RateLimit-Limit:
+              schema:
+                type: integer
+                example: 30
+            X-RateLimit-Remaining:
+              schema:
+                type: integer
+                example: 0
+            X-RateLimit-Reset:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         '409':
           description: Illegal state transition, unpaid acceptance, or missing assigned rider
           content:
@@ -669,18 +781,71 @@ paths:
   /api/orders/{id}/track:
     get:
       tags: [Tracking]
-      summary: Server-Sent Events stream for live order status, rider coordinates, and ETA
+      summary: Server-Sent Events stream for live order status, rider coordinates, and dynamic ETA
+      description: |
+        Accepts either `Authorization: Bearer <token>` or `?token=<jwt>` (for native `EventSource`).
+        Immediately emits a `snapshot` frame and streams `location`, `assignment`, and `status`
+        frames via the shared `redisSub` Pub/Sub hub. Closes cleanly after `DELIVERED`/`CANCELLED`.
+        Sends `: keep-alive` comments every 15 seconds.
       security:
         - bearerAuth: []
+        - queryTokenAuth: []
       parameters:
         - $ref: '#/components/parameters/OrderId'
       responses:
         '200':
-          description: SSE stream (text/event-stream)
+          description: SSE stream (`text/event-stream`) emitting JSON frames (`data: {...}\n\n`)
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-cache, no-transform
+            X-Accel-Buffering:
+              schema:
+                type: string
+                example: 'no'
           content:
             text/event-stream:
               schema:
                 type: string
+                example: |
+                  data: {"type":"snapshot","order_id":"...","status":"PICKED_UP","rider_location":{"lat":12.97,"lng":77.59},"eta_seconds":420,"distance_km":1.95,"updated_at":"..."}
+        '401':
+          description: Missing, invalid, or expired token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: Caller is not permitted to track this order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Order not found (ORDER_NOT_FOUND)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          description: Rate limit exceeded (30 requests / 60s per user)
+          headers:
+            X-RateLimit-Limit:
+              schema:
+                type: integer
+                example: 30
+            X-RateLimit-Remaining:
+              schema:
+                type: integer
+                example: 0
+            X-RateLimit-Reset:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
 
   /api/riders/{id}/location:
     post:
@@ -805,6 +970,21 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
 
+  /api/dispatch/surge:
+    get:
+      tags: [Dispatch]
+      summary: Live city surge multiplier and demand/supply snapshot
+      description: |
+        Computes `ratio = active_demand / max(online_riders, 1)`:
+        `< 1.2` -> `1.0x (NORMAL)`, `1.2..2.0` -> `1.25x (ELEVATED)`, `>= 2.0` -> `1.5x (HIGH_SURGE)`.
+      responses:
+        '200':
+          description: Current city surge snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SurgeSnapshotResponse'
+
   /api/payments/webhook:
     post:
       tags: [Payments]
@@ -857,6 +1037,10 @@ paths:
     post:
       tags: [Support]
       summary: Grounded AI support Q&A with read-only DB/Redis tool calls and ops delay classification
+      description: |
+        Calls read-only PostgreSQL/Redis tools (`get_order_details`, `get_order_timeline`,
+        `get_live_rider_eta`, `classify_order_delay`) scoped strictly to Express auth identity.
+        Gracefully falls back to deterministic factual templates if `LLM_API_KEY` is missing or unreachable.
       security:
         - bearerAuth: []
       requestBody:
@@ -867,8 +1051,50 @@ paths:
               $ref: '#/components/schemas/SupportAskRequest'
       responses:
         '200':
-          description: Grounded support answer and delay classification
+          description: Grounded support answer and deterministic delay classification
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SupportAskResponse'
+        '400':
+          description: Validation error (missing question/message or invalid order_id)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          description: Missing, invalid, or expired Bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: Customer is not permitted to query another customer's order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Order not found (ORDER_NOT_FOUND)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          description: Rate limit exceeded (30 requests / 60s per user)
+          headers:
+            X-RateLimit-Limit:
+              schema:
+                type: integer
+                example: 30
+            X-RateLimit-Remaining:
+              schema:
+                type: integer
+                example: 0
+            X-RateLimit-Reset:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'

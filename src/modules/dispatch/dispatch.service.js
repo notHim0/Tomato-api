@@ -1,7 +1,9 @@
 import { query, withTransaction } from '../../config/db.js';
 import { env } from '../../config/env.js';
+import { haversineKm } from '../../utils/geo.js';
 import { getOnlineNearbyRiders } from '../riders/riders.service.js';
 import { enqueueDispatch, scheduleOfferExpiry } from './dispatch.queue.js';
+import { getLiveSurgeSnapshot } from './surge.service.js';
 
 /**
  * Expanding search radii (km) for Redis `GEOSEARCH`.
@@ -9,19 +11,96 @@ import { enqueueDispatch, scheduleOfferExpiry } from './dispatch.queue.js';
 export const SEARCH_RADII_KM = Object.freeze([3, 6, 15, 50]);
 export const MAX_DISPATCH_ATTEMPTS = 40;
 export const NO_RIDER_BACKOFF_MS = 1_500;
+export const BATCH_MAX_DISTANCE_KM = 2.5;
+export const BATCH_PRIORITY_FACTOR = 0.65;
 const NEARBY_LIMIT = 50;
 
 /**
- * Find the nearest eligible online rider for a READY order, create an expiring
- * PENDING offer inside a transaction (`FOR UPDATE SKIP LOCKED`), and schedule
- * a delayed expiry job post-commit.
+ * Score online candidate riders applying route-aware 2-order batching discount
+ * when a rider holds exactly 1 active order delivering within 2.5 km of the new
+ * order's dropoff AND the rider is within 2.5 km of the new restaurant.
  *
- * @param {{ orderId: string, excludedRiderIds?: string[], attempt?: number }} data
- * @returns {Promise<{ matched: boolean, offerId?: string, riderId?: string, reason?: string, attempt?: number }>}
+ * @param {Array<{ riderId: string, distanceKm: number }>} onlineCandidates
+ * @param {Array<{ id: string, rider_id: string, delivery_lat: number, delivery_lng: number }>} activeOrders
+ * @param {{ delivery_lat: number, delivery_lng: number }} newOrder
  */
-export async function dispatchOrder({ orderId, excludedRiderIds = [], attempt = 1 }) {
+export function scoreCandidatesWithBatching(onlineCandidates, activeOrders, newOrder) {
+  const activeByRider = new Map();
+  for (const active of activeOrders) {
+    if (!active?.rider_id) continue;
+    if (!activeByRider.has(active.rider_id)) {
+      activeByRider.set(active.rider_id, []);
+    }
+    activeByRider.get(active.rider_id).push(active);
+  }
+
+  const scored = onlineCandidates.map((entry) => {
+    const rawDistanceKm = Number(entry.distanceKm);
+    const riderActive = activeByRider.get(entry.riderId) ?? [];
+
+    let batched = false;
+    let pairedOrderId = null;
+    let effectiveDistanceKm = rawDistanceKm;
+
+    if (riderActive.length === 1 && rawDistanceKm <= BATCH_MAX_DISTANCE_KM) {
+      const existing = riderActive[0];
+      const dropoffDistanceKm = haversineKm(
+        Number(existing.delivery_lat),
+        Number(existing.delivery_lng),
+        Number(newOrder.delivery_lat),
+        Number(newOrder.delivery_lng),
+      );
+      if (dropoffDistanceKm <= BATCH_MAX_DISTANCE_KM) {
+        effectiveDistanceKm = rawDistanceKm * BATCH_PRIORITY_FACTOR;
+        batched = true;
+        pairedOrderId = existing.id;
+      }
+    }
+
+    return {
+      riderId: entry.riderId,
+      rawDistanceKm,
+      effectiveDistanceKm,
+      batched,
+      pairedOrderId,
+    };
+  });
+
+  scored.sort((a, b) => {
+    if (a.effectiveDistanceKm !== b.effectiveDistanceKm) {
+      return a.effectiveDistanceKm - b.effectiveDistanceKm;
+    }
+    return a.rawDistanceKm - b.rawDistanceKm;
+  });
+
+  return scored;
+}
+
+/**
+ * Find the nearest eligible online rider (with route-aware 2-order batching discount
+ * and live surge metadata), create an expiring PENDING offer inside a transaction
+ * (`FOR UPDATE SKIP LOCKED`), and schedule a delayed expiry job post-commit.
+ *
+ * @param {{ orderId: string, excludedRiderIds?: string[], attempt?: number, surgeMultiplier?: number }} data
+ * @returns {Promise<{
+ *   matched: boolean,
+ *   offerId?: string,
+ *   riderId?: string,
+ *   batched?: boolean,
+ *   pairedOrderId?: string | null,
+ *   surgeMultiplier?: number,
+ *   reason?: string,
+ *   attempt?: number,
+ * }>}
+ */
+export async function dispatchOrder({
+  orderId,
+  excludedRiderIds = [],
+  attempt = 1,
+  surgeMultiplier,
+}) {
   const orderInfoResult = await query(
-    `SELECT o.id, o.status, o.rider_id, r.lat AS restaurant_lat, r.lng AS restaurant_lng
+    `SELECT o.id, o.status, o.rider_id, o.delivery_lat, o.delivery_lng, r.lat AS restaurant_lat, r.lng AS restaurant_lng
      FROM orders o
      JOIN restaurants r ON r.id = o.restaurant_id
      WHERE o.id = $1`,
@@ -37,8 +116,22 @@ export async function dispatchOrder({ orderId, excludedRiderIds = [], attempt = 
     return { matched: false, reason: 'ORDER_NOT_DISPATCHABLE' };
   }
 
+  let effectiveSurgeMultiplier = surgeMultiplier;
+  if (effectiveSurgeMultiplier === undefined) {
+    try {
+      const surge = await getLiveSurgeSnapshot();
+      effectiveSurgeMultiplier = surge.surge_multiplier;
+    } catch {
+      effectiveSurgeMultiplier = 1.0;
+    }
+  }
+
   const restaurantLat = Number(orderInfo.restaurant_lat);
   const restaurantLng = Number(orderInfo.restaurant_lng);
+  const deliveryCoords = {
+    delivery_lat: Number(orderInfo.delivery_lat),
+    delivery_lng: Number(orderInfo.delivery_lng),
+  };
   const excludedSet = new Set(excludedRiderIds);
   const testedCandidateIds = new Set();
 
@@ -50,16 +143,16 @@ export async function dispatchOrder({ orderId, excludedRiderIds = [], attempt = 
       NEARBY_LIMIT,
     );
 
-    const candidateIds = online
-      .map((entry) => entry.riderId)
-      .filter((id) => !excludedSet.has(id) && !testedCandidateIds.has(id));
+    const eligibleOnline = online.filter(
+      (entry) => !excludedSet.has(entry.riderId) && !testedCandidateIds.has(entry.riderId),
+    );
 
-    if (candidateIds.length === 0) {
+    if (eligibleOnline.length === 0) {
       continue;
     }
 
-    for (const id of candidateIds) {
-      testedCandidateIds.add(id);
+    for (const entry of eligibleOnline) {
+      testedCandidateIds.add(entry.riderId);
     }
 
     let txResult;
@@ -87,6 +180,30 @@ export async function dispatchOrder({ orderId, excludedRiderIds = [], attempt = 
           return { stop: true, reason: 'PENDING_OFFER_EXISTS' };
         }
 
+        // Load active orders for route-aware batching priority scoring.
+        const rawIds = eligibleOnline.map((entry) => entry.riderId);
+        let activeOrders = [];
+        try {
+          const activeResult = await client.query(
+            `SELECT id, rider_id, delivery_lat, delivery_lng
+             FROM orders
+             WHERE rider_id = ANY($1::uuid[])
+               AND status IN ('READY', 'PICKED_UP')`,
+            [rawIds],
+          );
+          activeOrders = activeResult.rows ?? [];
+        } catch {
+          activeOrders = [];
+        }
+
+        const scoredCandidates = scoreCandidatesWithBatching(
+          eligibleOnline,
+          activeOrders,
+          deliveryCoords,
+        );
+        const scoredById = new Map(scoredCandidates.map((c) => [c.riderId, c]));
+        const orderedCandidateIds = scoredCandidates.map((c) => c.riderId);
+
         const candidateResult = await client.query(
           `SELECT u.id
            FROM users u
@@ -109,7 +226,7 @@ export async function dispatchOrder({ orderId, excludedRiderIds = [], attempt = 
            ORDER BY c.ord ASC
            LIMIT 1
            FOR UPDATE OF u SKIP LOCKED`,
-          [candidateIds, orderId],
+          [orderedCandidateIds, orderId],
         );
 
         if (candidateResult.rows.length === 0) {
@@ -117,6 +234,11 @@ export async function dispatchOrder({ orderId, excludedRiderIds = [], attempt = 
         }
 
         const selectedRiderId = candidateResult.rows[0].id;
+        const selectedScore = scoredById.get(selectedRiderId) ?? {
+          batched: false,
+          pairedOrderId: null,
+        };
+
         const { rows: offerRows } = await client.query(
           `INSERT INTO dispatch_offers (order_id, rider_id, status, expires_at)
            VALUES ($1, $2, 'PENDING', NOW() + ($3 * INTERVAL '1 millisecond'))
@@ -124,10 +246,32 @@ export async function dispatchOrder({ orderId, excludedRiderIds = [], attempt = 
           [orderId, selectedRiderId, env.OFFER_TIMEOUT_MS],
         );
 
+        const offer = offerRows[0];
+
+        await client.query(
+          `INSERT INTO order_events (order_id, from_status, to_status, actor_id, metadata)
+           VALUES ($1, 'READY', 'READY', $2, $3::jsonb)`,
+          [
+            orderId,
+            selectedRiderId,
+            JSON.stringify({
+              event: 'DISPATCH_OFFER_CREATED',
+              offer_id: offer.id,
+              rider_id: selectedRiderId,
+              batched: selectedScore.batched,
+              ...(selectedScore.batched ? { paired_order_id: selectedScore.pairedOrderId } : {}),
+              surge_multiplier: effectiveSurgeMultiplier,
+            }),
+          ],
+        );
+
         return {
           stop: true,
           matched: true,
-          offer: offerRows[0],
+          offer,
+          batched: selectedScore.batched,
+          pairedOrderId: selectedScore.pairedOrderId,
+          surgeMultiplier: effectiveSurgeMultiplier,
         };
       });
     } catch (err) {
@@ -143,6 +287,9 @@ export async function dispatchOrder({ orderId, excludedRiderIds = [], attempt = 
         matched: true,
         offerId: txResult.offer.id,
         riderId: txResult.offer.rider_id,
+        batched: txResult.batched,
+        pairedOrderId: txResult.pairedOrderId,
+        surgeMultiplier: txResult.surgeMultiplier,
       };
     }
 

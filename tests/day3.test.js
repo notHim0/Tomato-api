@@ -165,6 +165,14 @@ function createFakeRedis() {
     async publish(channel, message) {
       return executeCommand('publish', [channel, message]);
     },
+    async get(key) {
+      return getLiveKey(key);
+    },
+    async geopos(_key, member) {
+      const coords = geo.get(member);
+      if (!coords) return [null];
+      return [[String(coords.lng), String(coords.lat)]];
+    },
   };
 
   return { geo, kv, sets, published, geoCalls, zremCalls, reset, client };
@@ -321,7 +329,7 @@ function createFakeDatabase() {
       };
     }
 
-    if (sql.startsWith('SELECT o.id, o.status, o.rider_id, r.lat AS restaurant_lat')) {
+    if (sql.startsWith('SELECT o.id, o.status, o.rider_id,') && sql.includes('r.lat AS restaurant_lat')) {
       const order = target.orders.get(params[0]);
       if (!order) return { rows: [] };
       const rest = target.restaurants.get(order.restaurant_id);
@@ -332,11 +340,47 @@ function createFakeDatabase() {
             id: order.id,
             status: order.status,
             rider_id: order.rider_id,
+            delivery_lat: order.delivery_lat,
+            delivery_lng: order.delivery_lng,
             restaurant_lat: rest.lat,
             restaurant_lng: rest.lng,
           },
         ],
       };
+    }
+
+    if (sql.startsWith('SELECT COUNT(*)::int AS active_demand FROM orders')) {
+      const cutoff = nowMs - 10 * 60_000;
+      let count = 0;
+      for (const order of target.orders.values()) {
+        if (
+          (order.status === 'READY' && order.rider_id === null) ||
+          new Date(order.created_at).getTime() >= cutoff
+        ) {
+          count += 1;
+        }
+      }
+      return { rows: [{ active_demand: count }] };
+    }
+
+    if (sql.startsWith('SELECT id, rider_id, delivery_lat, delivery_lng FROM orders WHERE rider_id = ANY')) {
+      const riderSet = new Set(params[0] ?? []);
+      const rows = [];
+      for (const order of target.orders.values()) {
+        if (
+          order.rider_id &&
+          riderSet.has(order.rider_id) &&
+          (order.status === 'READY' || order.status === 'PICKED_UP')
+        ) {
+          rows.push({
+            id: order.id,
+            rider_id: order.rider_id,
+            delivery_lat: order.delivery_lat,
+            delivery_lng: order.delivery_lng,
+          });
+        }
+      }
+      return { rows };
     }
 
     if (

@@ -221,6 +221,7 @@ export async function processPaymentWebhook({ rawBody, signatureHeader, event })
 
   if (txResult.mutated) {
     await publishOrderUpdate(txResult.order.id, {
+      type: 'status',
       status: txResult.order.status,
       payment_status: txResult.order.payment_status,
       rider_id: txResult.order.rider_id ?? null,

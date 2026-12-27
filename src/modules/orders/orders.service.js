@@ -449,6 +449,7 @@ export async function updateOrderStatus({ orderId, nextStatus, reason, actor }) 
   }
 
   await publishOrderUpdate(updatedOrder.id, {
+    type: 'status',
     status: updatedOrder.status,
     payment_status: updatedOrder.payment_status,
     rider_id: updatedOrder.rider_id,

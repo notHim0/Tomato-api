@@ -1,6 +1,7 @@
 import { Queue } from 'bullmq';
 import { bullConnection } from '../../config/redis.js';
 import { env } from '../../config/env.js';
+import { computeDispatchPriority, getLiveSurgeSnapshot } from './surge.service.js';
 
 export const DISPATCH_QUEUE_NAME = 'tomato-dispatch';
 
@@ -37,25 +38,46 @@ export function getDispatchQueue() {
 
 /**
  * Enqueue an async dispatch job for an order (never run dispatch inside HTTP handlers).
+ * Dynamically sets BullMQ `priority` based on live surge level and retry/wait state.
  *
  * @param {string} orderId
- * @param {{ excludedRiderIds?: string[], attempt?: number, delayMs?: number }} [options]
+ * @param {{ excludedRiderIds?: string[], attempt?: number, delayMs?: number, priority?: number }} [options]
  */
 export async function enqueueDispatch(
   orderId,
-  { excludedRiderIds = [], attempt = 1, delayMs = 0 } = {},
+  { excludedRiderIds = [], attempt = 1, delayMs = 0, priority } = {},
 ) {
   const queue = getDispatchQueue();
+
+  let jobPriority = priority;
+  let surgeMultiplier = 1.0;
+
+  if (jobPriority === undefined) {
+    try {
+      const surge = await getLiveSurgeSnapshot();
+      surgeMultiplier = surge.surge_multiplier;
+    } catch {
+      surgeMultiplier = 1.0;
+    }
+    jobPriority = computeDispatchPriority({
+      surgeMultiplier,
+      attempt,
+      excludedCount: excludedRiderIds.length,
+    });
+  }
+
   const payload = {
     orderId,
     excludedRiderIds,
     attempt,
+    surgeMultiplier,
   };
   const jobId = `dispatch-${orderId}-a${attempt}-ex${excludedRiderIds.length}`;
 
   return queue.add(DISPATCH_JOBS.DISPATCH_ORDER, payload, {
     jobId,
     delay: delayMs,
+    priority: jobPriority,
     removeOnComplete: 500,
     removeOnFail: 500,
   });

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { authenticate, requireRole, ROLES } from '../../middleware/auth.js';
+import { highThroughputOrdersRateLimiter } from '../../middleware/rateLimit.js';
 import { validate } from '../../middleware/validate.js';
 import {
   createOrderBodySchema,
@@ -15,6 +16,7 @@ router.post(
   '/',
   authenticate,
   requireRole(ROLES.CUSTOMER, ROLES.ADMIN),
+  highThroughputOrdersRateLimiter,
   validate({ headers: idempotencyHeaderSchema, body: createOrderBodySchema }),
   ordersController.createOrder,
 );

@@ -1,5 +1,9 @@
 import { Router } from 'express';
 import { authenticate, requireRole, ROLES } from '../../middleware/auth.js';
+import {
+  highThroughputLocationRateLimiter,
+  highThroughputOffersRateLimiter,
+} from '../../middleware/rateLimit.js';
 import { validate } from '../../middleware/validate.js';
 import {
   riderIdParamSchema,
@@ -14,6 +18,7 @@ router.post(
   '/:id/location',
   authenticate,
   requireRole(ROLES.RIDER, ROLES.ADMIN),
+  highThroughputLocationRateLimiter,
   validate({ params: riderIdParamSchema, body: riderLocationBodySchema }),
   ridersController.updateLocation,
 );
@@ -22,6 +27,7 @@ router.get(
   '/:id/offers',
   authenticate,
   requireRole(ROLES.RIDER, ROLES.ADMIN),
+  highThroughputOffersRateLimiter,
   validate({ params: riderIdParamSchema }),
   ridersController.getOffers,
 );
