@@ -2,7 +2,7 @@ import { Queue } from 'bullmq';
 import { bullConnection } from '../../config/redis.js';
 import { env } from '../../config/env.js';
 
-export const DISPATCH_QUEUE_NAME = 'dispatch';
+export const DISPATCH_QUEUE_NAME = 'tomato-dispatch';
 
 export const DISPATCH_JOBS = Object.freeze({
   DISPATCH_ORDER: 'dispatch-order',
@@ -27,8 +27,8 @@ export function getDispatchQueue() {
           type: 'exponential',
           delay: 1_000,
         },
-        removeOnComplete: 1_000,
-        removeOnFail: 5_000,
+        removeOnComplete: 500,
+        removeOnFail: 500,
       },
     });
   }
@@ -39,22 +39,30 @@ export function getDispatchQueue() {
  * Enqueue an async dispatch job for an order (never run dispatch inside HTTP handlers).
  *
  * @param {string} orderId
- * @param {{ excludedRiderIds?: string[], attempt?: number }} [options]
+ * @param {{ excludedRiderIds?: string[], attempt?: number, delayMs?: number }} [options]
  */
-export async function enqueueDispatch(orderId, options = {}) {
+export async function enqueueDispatch(
+  orderId,
+  { excludedRiderIds = [], attempt = 1, delayMs = 0 } = {},
+) {
   const queue = getDispatchQueue();
   const payload = {
     orderId,
-    excludedRiderIds: options.excludedRiderIds ?? [],
-    attempt: options.attempt ?? 1,
+    excludedRiderIds,
+    attempt,
   };
+  const jobId = `dispatch-${orderId}-a${attempt}-ex${excludedRiderIds.length}`;
 
-  // TODO(M4): Consider deterministic jobId (e.g. `dispatch:${orderId}:${attempt}`) to dedupe duplicate enqueues.
-  return queue.add(DISPATCH_JOBS.DISPATCH_ORDER, payload);
+  return queue.add(DISPATCH_JOBS.DISPATCH_ORDER, payload, {
+    jobId,
+    delay: delayMs,
+    removeOnComplete: 500,
+    removeOnFail: 500,
+  });
 }
 
 /**
- * Schedule a delayed offer-expiration job (default 30,000 ms).
+ * Schedule a delayed offer-expiration job (default `env.OFFER_TIMEOUT_MS`).
  *
  * @param {string} offerId
  * @param {string} orderId
@@ -65,7 +73,7 @@ export async function scheduleOfferExpiry(
   offerId,
   orderId,
   riderId,
-  delayMs = env.DISPATCH_OFFER_TTL_SECONDS * 1_000,
+  delayMs = env.OFFER_TIMEOUT_MS,
 ) {
   const queue = getDispatchQueue();
   return queue.add(
@@ -73,7 +81,9 @@ export async function scheduleOfferExpiry(
     { offerId, orderId, riderId },
     {
       delay: delayMs,
-      jobId: `expire:${offerId}`,
+      jobId: `expire-${offerId}`,
+      removeOnComplete: 500,
+      removeOnFail: 500,
     },
   );
 }

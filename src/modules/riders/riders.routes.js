@@ -29,7 +29,7 @@ router.get(
 router.post(
   '/:id/offers/:offerId/accept',
   authenticate,
-  requireRole(ROLES.RIDER),
+  requireRole(ROLES.RIDER, ROLES.ADMIN),
   validate({ params: riderOfferParamSchema }),
   ridersController.acceptOffer,
 );

@@ -1,11 +1,12 @@
 openapi: 3.0.3
 info:
   title: Tomato Food Delivery Backend API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     High-concurrency single-city food delivery backend (50,000 orders/day).
-    Day 2 implements JWT auth guards, `POST /api/eval/actors`, idempotent orders &
-    strict state machine (`M1`/`M2`), and raw-body HMAC-SHA256 payment webhooks (`M6`).
+    Day 3 implements Redis GEO rider telemetry with 60s offline detection (`M3`),
+    async BullMQ dispatch with 30s timeout cascade, and atomic race-safe offer
+    acceptance (`M4`) on top of Day 2 auth, eval seeding, orders, and webhooks.
 servers:
   - url: http://localhost:3000
     description: Local development server
@@ -312,7 +313,45 @@ components:
           maxLength: 500
 
     RiderLocationRequest:
-      $ref: '#/components/schemas/Coordinates'
+      type: object
+      required: [lat, lng]
+      properties:
+        lat:
+          type: number
+          minimum: -85.05112878
+          maximum: 85.05112878
+          example: 12.9716
+          description: Latitude supported by Redis GEO (Web Mercator bounds ±85.05112878).
+        lng:
+          type: number
+          minimum: -180
+          maximum: 180
+          example: 77.5946
+        speed:
+          type: number
+          minimum: 0
+          example: 6.5
+        heading:
+          type: number
+          example: 90
+
+    RiderLocationResponse:
+      type: object
+      required: [rider_id, lat, lng, online, ttl_seconds]
+      properties:
+        rider_id:
+          type: string
+          format: uuid
+        lat:
+          type: number
+        lng:
+          type: number
+        online:
+          type: boolean
+          example: true
+        ttl_seconds:
+          type: integer
+          example: 60
 
     RiderOffersResponse:
       type: object
@@ -322,7 +361,7 @@ components:
           type: array
           items:
             type: object
-            required: [offer_id, order_id]
+            required: [offer_id, order_id, expires_at]
             properties:
               offer_id:
                 type: string
@@ -330,6 +369,28 @@ components:
               order_id:
                 type: string
                 format: uuid
+              expires_at:
+                type: string
+                format: date-time
+
+    AcceptOfferResponse:
+      type: object
+      required: [offer_id, order_id, rider_id, status, order]
+      properties:
+        offer_id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+          format: uuid
+        rider_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          example: ACCEPTED
+        order:
+          $ref: '#/components/schemas/Order'
 
     PaymentWebhookRequest:
       type: object
@@ -624,7 +685,11 @@ paths:
   /api/riders/{id}/location:
     post:
       tags: [Riders]
-      summary: Ingest 5-second rider GPS ping into Redis GEO and refresh 60s heartbeat TTL
+      summary: Ingest 5-second rider GPS ping into Redis GEO and refresh heartbeat TTL
+      description: |
+        Executes a pipelined `GEOADD riders:geo <lng> <lat> <riderId>` and
+        `SET rider:heartbeat:<riderId> <json> EX <RIDER_OFFLINE_TTL_SEC>`. Never writes to PostgreSQL.
+        Fans out location events to Redis Pub/Sub `order:track:<orderId>` for active orders.
       security:
         - bearerAuth: []
       parameters:
@@ -638,8 +703,24 @@ paths:
       responses:
         '200':
           description: Location updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiderLocationResponse'
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          description: Missing, invalid, or expired Bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         '403':
-          description: Forbidden
+          description: Caller is neither admin nor the specified rider
           content:
             application/json:
               schema:
@@ -648,7 +729,7 @@ paths:
   /api/riders/{id}/offers:
     get:
       tags: [Riders]
-      summary: Retrieve active pending dispatch offers for a rider
+      summary: Retrieve active unexpired pending dispatch offers for a rider
       security:
         - bearerAuth: []
       parameters:
@@ -660,11 +741,28 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RiderOffersResponse'
+        '401':
+          description: Missing, invalid, or expired Bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: Caller is neither admin nor the specified rider
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
 
   /api/riders/{id}/offers/{offerId}/accept:
     post:
       tags: [Riders]
-      summary: Atomically accept a dispatch offer (prevents double assignment and capacity overrun)
+      summary: Atomically accept a dispatch offer (prevents double assignment, deadlocks, and capacity overrun)
+      description: |
+        Locks rows in strict global order (`orders` -> `users` -> `dispatch_offers`), verifies
+        expiration against the PostgreSQL clock (`expires_at <= NOW()`), enforces rider capacity,
+        cancels competing pending offers, adds the order to Redis `rider:active_orders:{riderId}`,
+        and publishes assignment to `order:track:{orderId}`.
       security:
         - bearerAuth: []
       parameters:
@@ -673,8 +771,35 @@ paths:
       responses:
         '200':
           description: Offer accepted and order assigned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AcceptOfferResponse'
+        '401':
+          description: Missing, invalid, or expired Bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: Caller is neither admin nor the rider owning this offer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Offer not found (OFFER_NOT_FOUND)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         '409':
-          description: Offer expired, already assigned, or rider at capacity
+          description: |
+            Conflict — one of:
+            - `OFFER_EXPIRED`
+            - `OFFER_NOT_AVAILABLE`
+            - `ORDER_ALREADY_ASSIGNED`
+            - `RIDER_CAPACITY_EXCEEDED`
           content:
             application/json:
               schema:

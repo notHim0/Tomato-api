@@ -9,13 +9,15 @@ export async function updateLocation(req, res) {
     actor: req.user,
     lat: req.body.lat,
     lng: req.body.lng,
+    speed: req.body.speed,
+    heading: req.body.heading,
   });
   return res.status(200).json(result);
 }
 
 /**
  * GET /api/riders/:id/offers
- * Exact response shape: { offers: [{ offer_id, order_id }] }
+ * Exact response shape: { offers: [{ offer_id, order_id, expires_at }] }
  */
 export async function getOffers(req, res) {
   const offers = await ridersService.listPendingOffers({

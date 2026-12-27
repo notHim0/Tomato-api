@@ -5,6 +5,8 @@ import * as dispatchService from './dispatch.service.js';
 
 /** @type {Worker | null} */
 let workerInstance = null;
+/** @type {import('ioredis').default | null} */
+let workerConnection = null;
 
 /**
  * Route BullMQ dispatch jobs to domain service handlers.
@@ -33,7 +35,7 @@ export function startDispatchWorker() {
     return workerInstance;
   }
 
-  const workerConnection = createBullConnection('bullmq-dispatch-worker');
+  workerConnection = createBullConnection('bullmq-dispatch-worker');
 
   workerInstance = new Worker(DISPATCH_QUEUE_NAME, handleDispatchJob, {
     connection: workerConnection,
@@ -52,11 +54,27 @@ export function startDispatchWorker() {
 }
 
 /**
- * Stop the BullMQ dispatch worker gracefully.
+ * Stop the BullMQ dispatch worker and close its dedicated Redis connection cleanly.
  */
 export async function stopDispatchWorker() {
   if (workerInstance) {
     await workerInstance.close();
     workerInstance = null;
+  }
+  if (workerConnection) {
+    if (
+      workerConnection.status === 'wait' ||
+      workerConnection.status === 'end' ||
+      workerConnection.status === 'close'
+    ) {
+      workerConnection.disconnect();
+    } else {
+      try {
+        await workerConnection.quit();
+      } catch {
+        workerConnection.disconnect();
+      }
+    }
+    workerConnection = null;
   }
 }

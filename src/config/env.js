@@ -68,6 +68,8 @@ const envSchema = z.object({
   // Dispatch & tracking parameters
   DISPATCH_OFFER_TTL_SECONDS: z.coerce.number().int().min(5).max(300).default(30),
   RIDER_HEARTBEAT_TTL_SECONDS: z.coerce.number().int().min(10).max(600).default(60),
+  RIDER_OFFLINE_TTL_SEC: z.coerce.number().int().min(1).max(3_600).default(60),
+  OFFER_TIMEOUT_MS: z.coerce.number().int().min(100).max(600_000).default(30_000),
 });
 
 /**
