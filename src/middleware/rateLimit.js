@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { redis } from '../config/redis.js';
+import { logger } from '../utils/logger.js';
 import { AppError } from './errorHandler.js';
 
 /**
@@ -63,6 +64,7 @@ export function createRateLimiter({
 
       if (countBefore >= max) {
         res.setHeader('X-RateLimit-Remaining', '0');
+        res.setHeader('Retry-After', String(Math.ceil(windowMs / 1_000)));
         // Remove the rejected entry so blocked floods do not extend the window unfairly.
         if (typeof redis.zrem === 'function') {
           Promise.resolve(redis.zrem(key, member)).catch(() => {});
@@ -81,7 +83,9 @@ export function createRateLimiter({
       res.setHeader('X-RateLimit-Remaining', String(remaining));
       return next();
     } catch (err) {
-      console.error(`[rateLimit:${keyPrefix}] Fail-open due to Redis error:`, err.message);
+      logger.warn(`rateLimit:${keyPrefix}`, 'Fail-open due to Redis error', {
+        error: err.message,
+      });
       return next();
     }
   };

@@ -1,5 +1,6 @@
 import Redis from 'ioredis';
 import { env } from './env.js';
+import { logger } from '../utils/logger.js';
 
 const redisTls = env.REDIS_URL.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined;
 
@@ -13,7 +14,7 @@ const managedClients = [];
  */
 function attachClientListeners(client, label) {
   client.on('error', (err) => {
-    console.error(`[redis:${label}] Error:`, err.message);
+    logger.error(`redis:${label}`, 'Redis client error', { error: err.message });
   });
   return client;
 }
@@ -97,17 +98,32 @@ export async function connectRedis() {
   );
 }
 
+const HEALTH_CHECK_TIMEOUT_MS = 2_500;
+
 /**
  * Lightweight connectivity check used by GET /health.
+ * Bounded to < 2.5s so Render's 5-second health probe never flakes.
  * @returns {Promise<{ ok: boolean, latencyMs: number, error?: string }>}
  */
 export async function checkRedisHealth() {
   const start = Date.now();
+  let timer;
   try {
-    const pong = await redis.ping();
+    const pong = await Promise.race([
+      redis.ping(),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('Redis health check timed out')),
+          HEALTH_CHECK_TIMEOUT_MS,
+        );
+        timer.unref?.();
+      }),
+    ]);
     return { ok: pong === 'PONG', latencyMs: Date.now() - start };
   } catch (err) {
     return { ok: false, latencyMs: Date.now() - start, error: err.message };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

@@ -3,24 +3,12 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { getSslConfig } from '../utils/ssl.js';
 
 const { Client } = pg;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
-
-function getSslConfig(connectionString) {
-  try {
-    const { hostname } = new URL(connectionString);
-    if (LOCAL_HOSTS.has(hostname.toLowerCase())) {
-      return false;
-    }
-    return { rejectUnauthorized: false };
-  } catch {
-    return { rejectUnauthorized: false };
-  }
-}
 
 async function runMigration() {
   const connectionString = process.env.DIRECT_URL;

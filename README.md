@@ -62,7 +62,7 @@ Simulator env overrides: `SIM_BASE_URL`, `SIM_ORDERS` (default `200`), `SIM_RIDE
 | `LOG_LEVEL` | `info` | Log verbosity |
 | `DATABASE_URL` | `postgresql://...:6543/postgres` | Supabase **Transaction Pooler (port `6543`)** for runtime traffic (never uses named prepared statements, session `SET`, or `LISTEN/NOTIFY`) |
 | `DIRECT_URL` | `postgresql://...:5432/postgres` | Supabase **Session Pooler (port `5432`)** used solely by `npm run db:migrate` |
-| `DB_POOL_MAX` | `20` | `pg.Pool` max connections |
+| `DB_POOL_MAX` | `10` | `pg.Pool` max connections (capped at `<= 10` for Render Free / Supabase Nano) |
 | `REDIS_URL` | `redis://localhost:6379` | Redis 7 connection string (GEO, TTL heartbeats, BullMQ, Pub/Sub, rate limiting) |
 | `JWT_SECRET` | *(min 16 chars)* | HMAC secret for signing/verifying actor JWTs |
 | `JWT_EXPIRES_IN` | `24h` | JWT expiry duration |

@@ -1,5 +1,6 @@
 import { Worker } from 'bullmq';
 import { createBullConnection } from '../../config/redis.js';
+import { logger } from '../../utils/logger.js';
 import { DISPATCH_JOBS, DISPATCH_QUEUE_NAME } from './dispatch.queue.js';
 import * as dispatchService from './dispatch.service.js';
 
@@ -43,11 +44,15 @@ export function startDispatchWorker() {
   });
 
   workerInstance.on('failed', (job, err) => {
-    console.error(`[dispatch-worker] Job ${job?.name} (${job?.id}) failed:`, err.message);
+    logger.error('dispatch-worker', 'Job failed', {
+      job_name: job?.name,
+      job_id: job?.id,
+      error: err.message,
+    });
   });
 
   workerInstance.on('error', (err) => {
-    console.error('[dispatch-worker] Worker error:', err.message);
+    logger.error('dispatch-worker', 'Worker error', { error: err.message });
   });
 
   return workerInstance;

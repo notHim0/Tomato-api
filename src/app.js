@@ -9,6 +9,7 @@ import { env } from './config/env.js';
 import { checkDbHealth } from './config/db.js';
 import { checkRedisHealth } from './config/redis.js';
 import { captureRawBody } from './middleware/rawBody.js';
+import { requestContext } from './middleware/requestId.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import evalRoutes from './modules/eval/eval.routes.js';
 import ordersRoutes from './modules/orders/orders.routes.js';
@@ -28,14 +29,36 @@ const app = express();
 // Trust first reverse proxy (Railway / Render) so req.ip reflects real client IP.
 app.set('trust proxy', 1);
 
-// Security headers & CORS
-app.use(helmet());
+// Correlation ID & safe structured HTTP request logging (placed before routes)
+app.use(requestContext);
+
+// Security headers & CORS (disable CSP strictly on /docs so Swagger UI inline assets load cleanly)
+const apiHelmet = helmet();
+const docsHelmet = helmet({ contentSecurityPolicy: false });
+app.use((req, res, next) =>
+  req.path.startsWith('/docs') ? docsHelmet(req, res, next) : apiHelmet(req, res, next),
+);
 app.use(
   cors({
     origin:
       env.CORS_ORIGIN === '*'
         ? true
         : env.CORS_ORIGIN.split(',').map((origin) => origin.trim()),
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'Idempotency-Key',
+      'X-Signature',
+      'X-Request-Id',
+    ],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    exposedHeaders: [
+      'X-Request-Id',
+      'X-RateLimit-Limit',
+      'X-RateLimit-Remaining',
+      'X-RateLimit-Reset',
+      'Retry-After',
+    ],
   }),
 );
 
@@ -63,10 +86,9 @@ app.get('/health', async (_req, res) => {
   });
 });
 
-// Interactive OpenAPI 3.0 documentation (relax CSP strictly for Swagger UI assets)
+// Interactive OpenAPI 3.0 documentation (CSP already disabled above for /docs)
 app.use(
   '/docs',
-  helmet({ contentSecurityPolicy: false }),
   swaggerUi.serve,
   swaggerUi.setup(openApiSpec, {
     customSiteTitle: 'Tomato API Docs',

@@ -1,0 +1,14 @@
+node_modules
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+coverage
+.vitest
+tests
+scripts
+README.md
+architecture.md
+*.log
+.DS_Store

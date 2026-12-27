@@ -3,11 +3,16 @@
   "version": "1.0.0",
   "description": "High-concurrency single-city food delivery backend (Tomato)",
   "main": "src/server.js",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
     "db:migrate": "node src/db/migrate.js",
     "test": "vitest run",
+    "test:watch": "vitest",
+    "check:syntax": "node --input-type=module -e \"import fs from 'node:fs'; import path from 'node:path'; import { execFileSync } from 'node:child_process'; const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => { const p = path.join(d, e.name); return e.isDirectory() ? walk(p) : p.endsWith('.js') ? [p] : []; }); for (const f of ['src', 'scripts', 'tests'].flatMap(walk)) execFileSync(process.execPath, ['--check', f]); console.log('All JS syntax checks passed');\"",
     "simulate": "node scripts/simulate.js"
   },
   "keywords": [],

@@ -1,5 +1,6 @@
 import { ZodError } from 'zod';
 import { env } from '../config/env.js';
+import { logger } from '../utils/logger.js';
 
 /**
  * Application error mapped cleanly into the standard JSON error envelope.
@@ -42,7 +43,9 @@ export function buildErrorEnvelope(code, message, details = null) {
  * 404 handler for unmatched routes (Express 5-safe: no '*' path pattern).
  */
 export function notFoundHandler(req, _res, next) {
-  next(new AppError(404, 'NOT_FOUND', `Route ${req.method} ${req.originalUrl} not found`));
+  // Strip query string so accidental query params (e.g. `?token=`) are not echoed back.
+  const safePath = (req.originalUrl || req.url || '').split('?')[0];
+  next(new AppError(404, 'NOT_FOUND', `Route ${req.method} ${safePath} not found`));
 }
 
 /**
@@ -50,7 +53,7 @@ export function notFoundHandler(req, _res, next) {
  * Normalizes AppError, ZodError, malformed JSON errors, and unexpected 500s.
  * Never leaks stack traces or internal DB details in production responses.
  */
-export function errorHandler(err, _req, res, next) {
+export function errorHandler(err, req, res, next) {
   if (res.headersSent) {
     return next(err);
   }
@@ -86,7 +89,24 @@ export function errorHandler(err, _req, res, next) {
       .json(buildErrorEnvelope('PAYLOAD_TOO_LARGE', 'Request body exceeds allowed size limit'));
   }
 
-  console.error('[error]', err);
+  // Map common PostgreSQL integrity/input errors so internal DB messages never leak as 500s.
+  if (err?.code === '22P02') {
+    return res
+      .status(400)
+      .json(buildErrorEnvelope('VALIDATION_ERROR', 'Invalid identifier or input format'));
+  }
+  if (err?.code === '23503') {
+    return res
+      .status(409)
+      .json(buildErrorEnvelope('REFERENCE_CONFLICT', 'Referenced resource does not exist or is in use'));
+  }
+
+  logger.error('error', 'Unhandled request error', {
+    request_id: req?.id,
+    error: err?.message,
+    code: err?.code,
+    ...(env.NODE_ENV !== 'production' ? { stack: err?.stack } : {}),
+  });
 
   const message =
     env.NODE_ENV === 'production'

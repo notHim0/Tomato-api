@@ -1,11 +1,11 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
-const booleanString = (defaultValue) =>
+const booleanString = () =>
   z
-    .enum(['true', 'false'])
-    .default(defaultValue)
-    .transform((value) => value === 'true');
+    .string()
+    .optional()
+    .transform((value) => value?.trim().toLowerCase() === 'true');
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -31,7 +31,7 @@ const envSchema = z.object({
     )
     .optional(),
 
-  DB_POOL_MAX: z.coerce.number().int().min(1).max(200).default(20),
+  DB_POOL_MAX: z.coerce.number().int().min(1).max(200).default(10),
 
   // Redis (GEO, TTL heartbeats, BullMQ, Pub/Sub)
   REDIS_URL: z
@@ -54,7 +54,7 @@ const envSchema = z.object({
     .min(1, 'WEBHOOK_SECRET is required'),
 
   // Automated evaluation actor seeding gate
-  ENABLE_EVAL_ROUTES: booleanString('false'),
+  ENABLE_EVAL_ROUTES: booleanString(),
 
   // OpenAI-compatible LLM configuration (required only when POST /api/support/ask runs)
   LLM_API_KEY: z.string().optional().default(''),
@@ -65,11 +65,13 @@ const envSchema = z.object({
     .default('https://api.openai.com/v1'),
   LLM_MODEL: z.string().min(1).optional().default('gpt-4o-mini'),
 
-  // Dispatch & tracking parameters
-  DISPATCH_OFFER_TTL_SECONDS: z.coerce.number().int().min(5).max(300).default(30),
-  RIDER_HEARTBEAT_TTL_SECONDS: z.coerce.number().int().min(10).max(600).default(60),
+  // Dispatch & tracking parameters (canonical)
   RIDER_OFFLINE_TTL_SEC: z.coerce.number().int().min(1).max(3_600).default(60),
   OFFER_TIMEOUT_MS: z.coerce.number().int().min(100).max(600_000).default(30_000),
+
+  // Legacy aliases retained for backward compatibility with older .env files
+  DISPATCH_OFFER_TTL_SECONDS: z.coerce.number().int().min(5).max(300).default(30),
+  RIDER_HEARTBEAT_TTL_SECONDS: z.coerce.number().int().min(10).max(600).default(60),
 });
 
 /**

@@ -2,6 +2,7 @@ import { query, withTransaction } from '../../config/db.js';
 import { REDIS_KEYS, redis } from '../../config/redis.js';
 import { ROLES } from '../../middleware/auth.js';
 import { AppError } from '../../middleware/errorHandler.js';
+import { logger } from '../../utils/logger.js';
 import { hashRequestBody } from '../../utils/hash.js';
 import { enqueueDispatch } from '../dispatch/dispatch.queue.js';
 import { publishOrderUpdate } from '../tracking/tracking.service.js';
@@ -430,7 +431,10 @@ export async function updateOrderStatus({ orderId, nextStatus, reason, actor }) 
     try {
       await enqueueDispatch(updatedOrder.id);
     } catch (err) {
-      console.error(`[orders] Failed to enqueue dispatch for order ${updatedOrder.id}:`, err.message);
+      logger.error('orders', 'Failed to enqueue dispatch job', {
+        order_id: updatedOrder.id,
+        error: err.message,
+      });
     }
   }
 
@@ -441,10 +445,11 @@ export async function updateOrderStatus({ orderId, nextStatus, reason, actor }) 
     try {
       await redis.srem(REDIS_KEYS.riderActiveOrders(previousRiderId), updatedOrder.id);
     } catch (err) {
-      console.error(
-        `[orders] Failed to remove order ${updatedOrder.id} from rider active set:`,
-        err.message,
-      );
+      logger.error('orders', 'Failed to remove order from rider active set', {
+        order_id: updatedOrder.id,
+        rider_id: previousRiderId,
+        error: err.message,
+      });
     }
   }
 

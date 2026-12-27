@@ -441,6 +441,7 @@ describe('Day 5 Bonus Features: Batching, Surge & Sliding-Window Rate Limiting',
     expect(r4.status).toBe(429);
     expect(r4.headers['x-ratelimit-limit']).toBe('3');
     expect(r4.headers['x-ratelimit-remaining']).toBe('0');
+    expect(r4.headers['retry-after']).toBe('10');
     expect(r4.body.error.code).toBe('RATE_LIMITED');
 
     // Verify /health and /api/payments/webhook remain exempt from rate limiting.

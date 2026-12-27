@@ -2,6 +2,7 @@ import { query } from '../../config/db.js';
 import { REDIS_KEYS, redis, redisSub } from '../../config/redis.js';
 import { ROLES } from '../../middleware/auth.js';
 import { AppError } from '../../middleware/errorHandler.js';
+import { logger } from '../../utils/logger.js';
 import { computeOrderEta } from '../../utils/geo.js';
 
 const CHANNEL_PREFIX = 'order:track:';
@@ -53,7 +54,10 @@ export async function getRiderLocationFromRedis(riderId) {
       }
     }
   } catch (err) {
-    console.error(`[tracking] Failed to read heartbeat for rider ${riderId}:`, err.message);
+    logger.error('tracking', 'Failed to read rider heartbeat', {
+      rider_id: riderId,
+      error: err.message,
+    });
   }
 
   try {
@@ -68,7 +72,10 @@ export async function getRiderLocationFromRedis(riderId) {
       }
     }
   } catch (err) {
-    console.error(`[tracking] Failed to read GEOPOS for rider ${riderId}:`, err.message);
+    logger.error('tracking', 'Failed to read rider GEOPOS', {
+      rider_id: riderId,
+      error: err.message,
+    });
   }
 
   return { location: null, online: false };
@@ -154,7 +161,10 @@ export async function publishOrderEvent(orderId, payload) {
     await redis.publish(channel, message);
     return true;
   } catch (err) {
-    console.error(`[tracking] Failed to publish event for order ${orderId}:`, err.message);
+    logger.error('tracking', 'Failed to publish event', {
+      order_id: orderId,
+      error: err.message,
+    });
     return false;
   }
 }
@@ -183,7 +193,10 @@ async function handlePubSubMessage(channel, rawMessage) {
   try {
     event = JSON.parse(rawMessage);
   } catch (err) {
-    console.error(`[tracking] Ignoring malformed Pub/Sub message on ${channel}:`, err.message);
+    logger.warn('tracking', 'Ignoring malformed Pub/Sub message', {
+      channel,
+      error: err.message,
+    });
     return;
   }
 
@@ -272,11 +285,17 @@ async function handlePubSubMessage(channel, rawMessage) {
       try {
         await redisSub.unsubscribe(REDIS_KEYS.orderTrackChannel(orderId));
       } catch (err) {
-        console.error(`[tracking] Failed to unsubscribe terminal order ${orderId}:`, err.message);
+        logger.error('tracking', 'Failed to unsubscribe terminal order', {
+          order_id: orderId,
+          error: err.message,
+        });
       }
     }
   } catch (err) {
-    console.error(`[tracking] Error processing message for order ${orderId}:`, err.message);
+    logger.error('tracking', 'Error processing Pub/Sub message', {
+      order_id: orderId,
+      error: err.message,
+    });
   }
 }
 
@@ -337,7 +356,10 @@ export async function unsubscribeFromOrder(orderId, res) {
     try {
       await redisSub.unsubscribe(REDIS_KEYS.orderTrackChannel(orderId));
     } catch (err) {
-      console.error(`[tracking] Failed to unsubscribe order ${orderId}:`, err.message);
+      logger.error('tracking', 'Failed to unsubscribe order', {
+        order_id: orderId,
+        error: err.message,
+      });
     }
   }
 }
@@ -421,9 +443,15 @@ export async function openTrackingStream({ orderId, actor, req, res }) {
   heartbeat.unref?.();
   streamTimers.set(res, heartbeat);
 
-  req.on('close', () => {
+  let cleanedUp = false;
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
     void unsubscribeFromOrder(orderId, res);
-  });
+  };
+
+  res.on('close', cleanup);
+  req.on('aborted', cleanup);
 }
 
 /**

@@ -3,6 +3,7 @@ import { env } from '../../config/env.js';
 import { REDIS_KEYS, redis } from '../../config/redis.js';
 import { ROLES } from '../../middleware/auth.js';
 import { AppError } from '../../middleware/errorHandler.js';
+import { logger } from '../../utils/logger.js';
 import { enqueueDispatch } from '../dispatch/dispatch.queue.js';
 import { serializeOrder } from '../orders/orders.service.js';
 import {
@@ -88,7 +89,10 @@ export async function recordRiderLocation({ riderId, actor, lat, lng, speed, hea
       await pubPipeline.exec();
     }
   } catch (err) {
-    console.error(`[riders] Failed to publish location fanout for rider ${riderId}:`, err.message);
+    logger.error('riders', 'Failed to publish location fanout', {
+      rider_id: riderId,
+      error: err.message,
+    });
   }
 
   return {
@@ -169,7 +173,9 @@ export async function getOnlineNearbyRiders(lat, lng, radiusKm, limit = 50) {
   // Lazily prune offline riders from riders:geo (fire-and-forget).
   if (staleIds.length > 0) {
     Promise.resolve(redis.zrem(REDIS_KEYS.RIDERS_GEO, ...staleIds)).catch((err) => {
-      console.error('[riders] Failed to prune stale riders from geo index:', err.message);
+      logger.error('riders', 'Failed to prune stale riders from geo index', {
+        error: err.message,
+      });
     });
   }
 
@@ -374,10 +380,10 @@ export async function acceptDispatchOffer({ riderId, offerId, actor }) {
         const excludedRiderIds = excludedResult.rows.map((r) => r.rider_id);
         await enqueueDispatch(outcome.orderId, { excludedRiderIds });
       } catch (err) {
-        console.error(
-          `[riders] Failed to re-dispatch order ${outcome.orderId} after late accept expiry:`,
-          err.message,
-        );
+        logger.error('riders', 'Failed to re-dispatch order after late accept expiry', {
+          order_id: outcome.orderId,
+          error: err.message,
+        });
       }
     }
     throw new AppError(409, 'OFFER_EXPIRED', 'Dispatch offer has expired');
@@ -403,10 +409,11 @@ export async function acceptDispatchOffer({ riderId, offerId, actor }) {
   try {
     await redis.sadd(REDIS_KEYS.riderActiveOrders(riderId), outcome.order.id);
   } catch (err) {
-    console.error(
-      `[riders] Failed to add order ${outcome.order.id} to rider active set:`,
-      err.message,
-    );
+    logger.error('riders', 'Failed to add order to rider active set', {
+      order_id: outcome.order.id,
+      rider_id: riderId,
+      error: err.message,
+    });
   }
 
   const liveRider = await getRiderLocationFromRedis(riderId);

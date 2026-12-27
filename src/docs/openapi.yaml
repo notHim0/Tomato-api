@@ -10,8 +10,8 @@ info:
     ETA (M5), HMAC-SHA256 payment webhooks (M6), grounded tool-calling AI support (M7),
     plus route-aware 2-order batching, surge-aware assignment, and sliding-window rate limiting.
 servers:
-  - url: http://localhost:3000
-    description: Local development server
+  - url: /
+    description: Current server (Render HTTPS or local development)
 
 tags:
   - name: System
@@ -222,7 +222,7 @@ components:
       type: object
       required: [near]
       example:
-        riders: 3
+        riders: 2
         restaurants: 1
         customers: 1
         near:
@@ -234,7 +234,7 @@ components:
           type: integer
           minimum: 0
           default: 0
-          example: 3
+          example: 2
         restaurants:
           type: integer
           minimum: 0

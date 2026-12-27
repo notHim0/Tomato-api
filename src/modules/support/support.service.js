@@ -3,6 +3,7 @@ import { query } from '../../config/db.js';
 import { env } from '../../config/env.js';
 import { ROLES } from '../../middleware/auth.js';
 import { AppError } from '../../middleware/errorHandler.js';
+import { logger } from '../../utils/logger.js';
 import {
   DELAY_REASONS,
   SUPPORT_TOOL_DEFINITIONS,
@@ -288,7 +289,9 @@ export async function answerSupportQuestion({ orderId, question, actor }) {
       if (err instanceof AppError && (err.statusCode === 403 || err.statusCode === 404)) {
         throw err;
       }
-      console.error('[support] LLM call failed, using deterministic grounded fallback:', err.message);
+      logger.warn('support', 'LLM call failed, using deterministic grounded fallback', {
+        error: err.message,
+      });
       usedFallback = true;
     }
   }

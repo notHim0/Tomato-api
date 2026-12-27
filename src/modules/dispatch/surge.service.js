@@ -1,5 +1,6 @@
 import { query } from '../../config/db.js';
 import { redis } from '../../config/redis.js';
+import { logger } from '../../utils/logger.js';
 
 export const SURGE_LEVELS = Object.freeze({
   NORMAL: 'NORMAL',
@@ -68,7 +69,7 @@ export async function countOnlineRiders() {
 
     return count;
   } catch (err) {
-    console.error('[surge] Failed to scan online rider heartbeats:', err.message);
+    logger.error('surge', 'Failed to scan online rider heartbeats', { error: err.message });
     return 0;
   }
 }

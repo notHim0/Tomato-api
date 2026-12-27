@@ -1,6 +1,7 @@
 import { env } from './config/env.js';
 import { closeDb } from './config/db.js';
 import { closeRedis, connectRedis } from './config/redis.js';
+import { logger } from './utils/logger.js';
 import app from './app.js';
 import { closeDispatchQueue } from './modules/dispatch/dispatch.queue.js';
 import { startDispatchWorker, stopDispatchWorker } from './modules/dispatch/dispatch.worker.js';
@@ -14,17 +15,36 @@ let isShuttingDown = false;
 
 async function bootstrap() {
   try {
+    if (env.NODE_ENV === 'production') {
+      if (env.CORS_ORIGIN === '*') {
+        logger.warn('server', 'CORS_ORIGIN is set to wildcard "*" in production');
+      }
+      if (env.ENABLE_EVAL_ROUTES) {
+        logger.warn('server', 'ENABLE_EVAL_ROUTES is enabled in production');
+      }
+    }
+
     await connectRedis();
     await initTrackingSubscriber();
     startDispatchWorker();
 
-    server = app.listen(env.PORT, () => {
-      console.log(`[server] Tomato backend listening on http://localhost:${env.PORT}`);
-      console.log(`[server] Swagger UI available at http://localhost:${env.PORT}/docs`);
-      console.log(`[server] Eval routes enabled: ${env.ENABLE_EVAL_ROUTES}`);
+    const port = Number(process.env.PORT) || env.PORT;
+    server = app.listen(port, '0.0.0.0', () => {
+      logger.info('server', 'Tomato backend listening', {
+        host: '0.0.0.0',
+        port,
+        docs_url: `http://localhost:${port}/docs`,
+        env: env.NODE_ENV,
+        eval_routes_enabled: env.ENABLE_EVAL_ROUTES,
+      });
     });
+
+    // Align HTTP keep-alive timeouts above common PaaS reverse-proxy idle timeouts (60s)
+    // to prevent intermittent 502 Bad Gateway errors on reused sockets.
+    server.keepAliveTimeout = 65_000;
+    server.headersTimeout = 66_000;
   } catch (err) {
-    console.error('[server] Fatal startup error:', err);
+    logger.error('server', 'Fatal startup error', { error: err?.message, stack: err?.stack });
     await shutdown('STARTUP_FAILURE', 1);
   }
 }
@@ -37,10 +57,10 @@ async function bootstrap() {
 async function shutdown(signal, exitCode = 0) {
   if (isShuttingDown) return;
   isShuttingDown = true;
-  console.log(`[server] Received ${signal}. Shutting down gracefully...`);
+  logger.info('server', `Received ${signal}. Shutting down gracefully...`);
 
   const forceExitTimer = setTimeout(() => {
-    console.error('[server] Forced shutdown after timeout.');
+    logger.error('server', 'Forced shutdown after timeout');
     process.exit(1);
   }, 10_000);
   forceExitTimer.unref?.();
@@ -59,15 +79,27 @@ async function shutdown(signal, exitCode = 0) {
     await closeRedis();
     await closeDb();
 
-    console.log('[server] Graceful shutdown complete.');
+    logger.info('server', 'Graceful shutdown complete');
     process.exit(exitCode);
   } catch (err) {
-    console.error('[server] Error during shutdown:', err);
+    logger.error('server', 'Error during shutdown', { error: err?.message });
     process.exit(1);
   }
 }
 
 process.on('SIGINT', () => shutdown('SIGINT', 0));
 process.on('SIGTERM', () => shutdown('SIGTERM', 0));
+process.on('unhandledRejection', (reason) => {
+  logger.error('server', 'Unhandled promise rejection', {
+    error: reason instanceof Error ? reason.message : String(reason),
+  });
+});
+process.on('uncaughtException', (err) => {
+  logger.error('server', 'Uncaught exception — terminating', {
+    error: err?.message,
+    stack: err?.stack,
+  });
+  void shutdown('UNCAUGHT_EXCEPTION', 1);
+});
 
 bootstrap();
